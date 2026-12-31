@@ -3,7 +3,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
 use dataforstartups::{
-    datasets, Client, Error, ExportFormat, ExportRequest, QueryRequest, SchemaFamily,
+    datasets, Access, Client, DirectoryRow, Error, ExportFormat, ExportRequest, QueryRequest,
+    SchemaFamily,
 };
 use serde_json::{json, Value};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -210,6 +211,7 @@ async fn list_and_describe_datasets_send_bearer_auth() {
                         "title": "Startup Directories",
                         "description": "Verified startup directories",
                         "schema_family": "directory",
+                        "access": "free",
                         "fields": ["id", "name", "url", "cost"],
                         "updated_at": "2026-12-21"
                     },
@@ -218,6 +220,7 @@ async fn list_and_describe_datasets_send_bearer_auth() {
                         "title": "X Launches",
                         "description": "Startup launches on X",
                         "schema_family": "x_launch",
+                        "access": "free",
                         "fields": ["id", "handle", "likes"],
                         "updated_at": "2026-12-21"
                     },
@@ -226,6 +229,7 @@ async fn list_and_describe_datasets_send_bearer_auth() {
                         "title": "OSS Perks",
                         "description": "Open-source perks",
                         "schema_family": "perk",
+                        "access": "free",
                         "fields": ["id", "provider", "value_usd"],
                         "updated_at": "2026-12-21"
                     }
@@ -239,6 +243,7 @@ async fn list_and_describe_datasets_send_bearer_auth() {
                 "title": "Startup Directories",
                 "description": "Verified startup directories",
                 "schema_family": "directory",
+                "access": "free",
                 "updated_at": "2026-12-21",
                 "fields": [
                     {
@@ -512,9 +517,13 @@ async fn maps_402_400_404_errors() {
         .expect_err("expect 402");
     match err_402 {
         Error::PaymentRequired {
+            code,
             message,
             checkout_url,
+            resets_at,
         } => {
+            assert_eq!(code.as_deref(), Some("payment_required"));
+            assert_eq!(resets_at, None);
             assert_eq!(message, "Free plan 25-row limit reached.");
             assert_eq!(
                 checkout_url.as_deref(),
@@ -541,7 +550,8 @@ async fn maps_402_400_404_errors() {
         .await
         .expect_err("expect 404");
     match err_404 {
-        Error::NotFound { message } => {
+        Error::NotFound { code, message } => {
+            assert_eq!(code.as_deref(), Some("not_found"));
             assert_eq!(message, "Dataset not found");
         }
         other => panic!("expected NotFound, got {other:?}"),
@@ -580,7 +590,10 @@ async fn retries_safe_reads_on_429_and_503_honoring_retry_after() {
         .build()
         .expect("build client");
 
-    let providers = client.get_auth_providers().await.expect("should succeed on 3rd attempt");
+    let providers = client
+        .get_auth_providers()
+        .await
+        .expect("should succeed on 3rd attempt");
     assert!(providers.email_otp);
     assert!(providers.google);
     assert!(!providers.github);
@@ -607,7 +620,10 @@ async fn fails_fast_when_retry_after_exceeds_max_retry_delay() {
         .expect("build client");
 
     let start = Instant::now();
-    let err = client.list_datasets().await.expect_err("expect 429 fail-fast");
+    let err = client
+        .list_datasets()
+        .await
+        .expect_err("expect 429 fail-fast");
     let elapsed = start.elapsed();
 
     assert!(
@@ -622,9 +638,11 @@ async fn fails_fast_when_retry_after_exceeds_max_retry_delay() {
 
     match err {
         Error::RateLimited {
+            code,
             message,
             retry_after_seconds,
         } => {
+            assert_eq!(code.as_deref(), Some("rate_limited"));
             assert_eq!(message, "Retry after 60 seconds");
             assert_eq!(retry_after_seconds, Some(60));
         }
@@ -653,7 +671,10 @@ async fn fails_fast_on_http_date_retry_after_exceeding_max_retry_delay() {
         .expect("build client");
 
     let start = Instant::now();
-    let err = client.list_datasets().await.expect_err("expect 429 fail-fast");
+    let err = client
+        .list_datasets()
+        .await
+        .expect_err("expect 429 fail-fast");
     assert!(start.elapsed() < Duration::from_secs(1));
     assert_eq!(server.captured().len(), 1);
 
@@ -764,8 +785,13 @@ async fn query_retries_on_502_and_504_and_export_does_not_retry_503() {
     let server = MockServer::start(|attempt, req| {
         if req.path == "/v1/datasets/startup-directories/query" {
             match attempt {
-                0 => MockResponse::json(502, json!({"error": "bad_gateway", "message": "upstream 502"})),
-                1 => MockResponse::json(504, json!({"error": "timeout", "message": "upstream 504"})),
+                0 => MockResponse::json(
+                    502,
+                    json!({"error": "bad_gateway", "message": "upstream 502"}),
+                ),
+                1 => {
+                    MockResponse::json(504, json!({"error": "timeout", "message": "upstream 504"}))
+                }
                 _ => MockResponse::json(
                     200,
                     json!({
@@ -803,4 +829,136 @@ async fn query_retries_on_502_and_504_and_export_does_not_retry_503() {
 
     let captured = server.captured();
     assert_eq!(captured.len(), 4); // 3 for query + 1 for export
+}
+
+#[tokio::test]
+async fn unknown_dataset_family_and_access_are_kept() {
+    let server = MockServer::start(|_, req| match req.path.as_str() {
+        "/v1/datasets" => MockResponse::json(
+            200,
+            json!({
+                "datasets": [{
+                    "id": "moon-bases",
+                    "title": "Moon bases",
+                    "description": "",
+                    "schema_family": "moon_base",
+                    "access": "invite_only",
+                    "fields": ["id"],
+                    "updated_at": "2026-12-31"
+                }]
+            }),
+        ),
+        "/v1/datasets/moon-bases" => MockResponse::json(
+            200,
+            json!({
+                "dataset": "moon-bases",
+                "title": "Moon bases",
+                "description": "",
+                "schema_family": "ugc",
+                "access": "paid",
+                "updated_at": "2026-12-31",
+                "fields": []
+            }),
+        ),
+        _ => MockResponse::json(
+            200,
+            json!({"rows": [{"id": "base-1", "crew": 4}], "next_cursor": null, "preview_limited": true}),
+        ),
+    })
+    .await;
+    let client = Client::builder()
+        .base_url(&server.base_url)
+        .token("dfs_token")
+        .build()
+        .expect("build client");
+
+    let list = client.list_datasets().await.expect("list datasets");
+    assert_eq!(list[0].id, "moon-bases");
+    assert_eq!(
+        list[0].schema_family,
+        SchemaFamily::Other("moon_base".to_owned())
+    );
+    assert_eq!(list[0].access, Access::Other("invite_only".to_owned()));
+    let encoded = serde_json::to_value(&list[0]).expect("encode");
+    assert_eq!(encoded["schema_family"], "moon_base");
+    assert_eq!(encoded["access"], "invite_only");
+
+    let desc = client
+        .describe_dataset("moon-bases")
+        .await
+        .expect("describe dataset");
+    assert_eq!(desc.schema_family, SchemaFamily::Ugc);
+    assert_eq!(desc.access, Access::Paid);
+
+    let page = client
+        .query_dataset("moon-bases", &QueryRequest::new())
+        .await
+        .expect("query");
+    assert_eq!(page.rows[0]["crew"], 4);
+    assert!(page.preview_limited);
+}
+
+#[tokio::test]
+async fn query_all_keeps_rows_when_the_month_runs_out() {
+    let server = MockServer::start(|_, req| {
+        let payload: Value = serde_json::from_str(&req.body).unwrap_or_default();
+        if payload.get("cursor").is_none() {
+            return MockResponse::json(
+                200,
+                json!({"rows": [{"id": "row-1"}, {"id": "row-2"}], "next_cursor": "cursor-2"}),
+            );
+        }
+        let mut body = json!({
+            "error": "row_limit_reached",
+            "message": "You used the 300 rows of this month.",
+            "resets_at": "2027-01-01T00:00:00.000Z"
+        });
+        if req.path.contains("oss-perks") {
+            body["error"] = json!("seat_limit_reached");
+            body["checkout_url"] = json!("https://app.example/upgrade");
+        }
+        MockResponse::json(402, body)
+    })
+    .await;
+    let client = Client::builder()
+        .base_url(&server.base_url)
+        .token("dfs_token")
+        .build()
+        .expect("build client");
+
+    let stopped = client
+        .query_all_typed::<DirectoryRow>(datasets::STARTUP_DIRECTORIES, &QueryRequest::new())
+        .await
+        .expect_err("expect 402");
+    let ids: Vec<&str> = stopped.rows.iter().map(|r| r.id.as_str()).collect();
+    assert_eq!(ids, ["row-1", "row-2"]);
+    match stopped.error {
+        Error::PaymentRequired {
+            code,
+            message,
+            checkout_url,
+            resets_at,
+        } => {
+            assert_eq!(code.as_deref(), Some("row_limit_reached"));
+            assert_eq!(message, "You used the 300 rows of this month.");
+            assert_eq!(checkout_url, None);
+            assert_eq!(resets_at.as_deref(), Some("2027-01-01T00:00:00.000Z"));
+        }
+        other => panic!("expected PaymentRequired, got {other:?}"),
+    }
+
+    let stopped = client
+        .query_all(datasets::OSS_PERKS, &QueryRequest::new())
+        .await
+        .expect_err("expect 402");
+    assert_eq!(stopped.rows.len(), 2);
+    match stopped.error {
+        Error::PaymentRequired {
+            code, checkout_url, ..
+        } => {
+            assert_eq!(code.as_deref(), Some("seat_limit_reached"));
+            assert_eq!(checkout_url.as_deref(), Some("https://app.example/upgrade"));
+        }
+        other => panic!("expected PaymentRequired, got {other:?}"),
+    }
 }

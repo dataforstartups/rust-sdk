@@ -1,3 +1,4 @@
+use std::fmt;
 use std::time::{Duration, SystemTime};
 use thiserror::Error;
 
@@ -5,6 +6,9 @@ use thiserror::Error;
 pub type Result<T> = std::result::Result<T, Error>;
 
 /// Typed error enum returned by [`crate::Client`] operations.
+///
+/// `code` is the code the API sent, as is. The API can add new ones. It is `None` only when
+/// the response had none.
 ///
 /// Neither [`std::fmt::Display`] nor [`std::fmt::Debug`] will ever include
 /// `Authorization` headers or Bearer token values.
@@ -18,23 +22,35 @@ pub enum Error {
         message: String,
     },
 
-    /// Paid plan required or free-tier row limit reached (HTTP 402).
-    #[error("payment required: {message}")]
+    /// HTTP 402. `code` says which one it is:
+    ///
+    /// - `payment_required`: the Free plan does not include this.
+    /// - `row_limit_reached`: the rows of this month are used up, or an export has more
+    ///   rows than are left.
+    #[error("payment required ({}): {message}", code.as_deref().unwrap_or("no code"))]
     PaymentRequired {
+        code: Option<String>,
         message: String,
+        /// Where to upgrade. `None` when a bigger plan does not help.
         checkout_url: Option<String>,
+        /// RFC 3339 time the next rows come, if the API sent it.
+        resets_at: Option<String>,
     },
 
     /// Rate limit exceeded (HTTP 429).
     #[error("rate limited: {message}")]
     RateLimited {
+        code: Option<String>,
         message: String,
         retry_after_seconds: Option<u64>,
     },
 
     /// Requested dataset or export was not found (HTTP 404).
     #[error("not found: {message}")]
-    NotFound { message: String },
+    NotFound {
+        code: Option<String>,
+        message: String,
+    },
 
     /// Invalid filter, sort field, format, or request payload (HTTP 400).
     #[error("invalid request: {message}")]
@@ -54,6 +70,29 @@ pub enum Error {
     /// Network, TLS, timeout, URL, or serialization/deserialization error.
     #[error("transport error: {message}")]
     Transport { message: String },
+}
+
+/// Returned by [`crate::Client::query_all`] and [`crate::Client::query_all_typed`] when a page
+/// fails.
+///
+/// `rows` has every row of the pages before it. They count against the monthly quota, so use
+/// them before you handle `error`. There is no conversion into [`Error`], because it would
+/// drop them without a word.
+#[derive(Error)]
+#[error("stopped after {} rows: {error}", rows.len())]
+pub struct QueryAllError<T> {
+    pub rows: Vec<T>,
+    #[source]
+    pub error: Error,
+}
+
+impl<T> fmt::Debug for QueryAllError<T> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("QueryAllError")
+            .field("rows", &self.rows.len())
+            .field("error", &self.error)
+            .finish()
+    }
 }
 
 /// Redacts any occurrence of the configured token or Bearer/Authorization credentials

@@ -29,8 +29,9 @@ pub use client::{
     Client, ClientBuilder, DEFAULT_BASE_URL, DEFAULT_MAX_RETRIES, DEFAULT_MAX_RETRY_DELAY,
     DEFAULT_TIMEOUT,
 };
-pub use error::{Error, Result};
+pub use error::{Error, QueryAllError, Result};
 pub use models::{
-    datasets, AuthProviders, DatasetDescription, DatasetSummary, DirectoryRow, ExportFormat,
-    ExportRequest, ExportResponse, FieldDescriptor, QueryRequest, QueryResponse, SchemaFamily,
+    datasets, Access, AuthProviders, DatasetDescription, DatasetSummary, DirectoryRow,
+    ExportFormat, ExportRequest, ExportResponse, FieldDescriptor, QueryRequest, QueryResponse,
+    SchemaFamily,
 };

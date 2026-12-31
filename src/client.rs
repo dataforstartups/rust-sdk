@@ -7,7 +7,9 @@ use serde::de::DeserializeOwned;
 use serde::Serialize;
 use serde_json::Value;
 
-use crate::error::{duration_to_ceil_secs, parse_retry_after, sanitize_message, Error, Result};
+use crate::error::{
+    duration_to_ceil_secs, parse_retry_after, sanitize_message, Error, QueryAllError, Result,
+};
 use crate::models::{
     AuthProviders, DatasetDescription, DatasetSummary, DirectoryRow, ErrorBody, ExportRequest,
     ExportResponse, ListDatasetsResponse, QueryRequest, QueryResponse,
@@ -130,10 +132,7 @@ impl ClientBuilder {
             Some(client) => client,
             None => reqwest::Client::builder()
                 .timeout(self.timeout)
-                .user_agent(concat!(
-                    "dataforstartups-rust/",
-                    env!("CARGO_PKG_VERSION")
-                ))
+                .user_agent(concat!("dataforstartups-rust/", env!("CARGO_PKG_VERSION")))
                 .build()
                 .map_err(|err| Error::Transport {
                     message: sanitize_message(&err.to_string(), token.as_deref()),
@@ -196,7 +195,9 @@ impl Client {
     /// Lists all available datasets (`GET /v1/datasets`).
     pub async fn list_datasets(&self) -> Result<Vec<DatasetSummary>> {
         let url = format!("{}/v1/datasets", self.base_url);
-        let resp: ListDatasetsResponse = self.send_json(Method::GET, &url, None::<&()>, true, true).await?;
+        let resp: ListDatasetsResponse = self
+            .send_json(Method::GET, &url, None::<&()>, true, true)
+            .await?;
         Ok(resp.datasets)
     }
 
@@ -207,7 +208,8 @@ impl Client {
             self.base_url,
             encode_path_segment(dataset)
         );
-        self.send_json(Method::GET, &url, None::<&()>, true, true).await
+        self.send_json(Method::GET, &url, None::<&()>, true, true)
+            .await
     }
 
     /// Queries a single page of rows from a dataset (`POST /v1/datasets/{dataset}/query`).
@@ -247,20 +249,26 @@ impl Client {
     ///
     /// Continues paging whenever `next_cursor` is non-empty and different from the
     /// previous `cursor`, even if `rows` is empty on an intermediate page.
+    ///
+    /// When a page fails, [`QueryAllError`] has the rows of the pages before it. This is also
+    /// how a query ends when the rows of the month run out: `error` is then
+    /// [`Error::PaymentRequired`] with code `row_limit_reached`.
     pub async fn query_all(
         &self,
         dataset: &str,
         request: &QueryRequest,
-    ) -> Result<Vec<Value>> {
+    ) -> std::result::Result<Vec<Value>, QueryAllError<Value>> {
         self.query_all_typed(dataset, request).await
     }
 
     /// Iterates across all pages of a dataset query, deserializing each row into `T`.
+    ///
+    /// Keeps the rows it has when a page fails, like [`Self::query_all`].
     pub async fn query_all_typed<T: DeserializeOwned>(
         &self,
         dataset: &str,
         request: &QueryRequest,
-    ) -> Result<Vec<T>> {
+    ) -> std::result::Result<Vec<T>, QueryAllError<T>> {
         let mut all_rows = Vec::new();
         let mut current_cursor = request.cursor.clone();
 
@@ -268,7 +276,16 @@ impl Client {
             let mut page_request = request.clone();
             page_request.cursor = current_cursor.clone();
 
-            let page: QueryResponse<T> = self.query_dataset_typed(dataset, &page_request).await?;
+            let page: QueryResponse<T> =
+                match self.query_dataset_typed(dataset, &page_request).await {
+                    Ok(page) => page,
+                    Err(error) => {
+                        return Err(QueryAllError {
+                            rows: all_rows,
+                            error,
+                        })
+                    }
+                };
             all_rows.extend(page.rows);
 
             match page.next_cursor {
@@ -285,6 +302,9 @@ impl Client {
     }
 
     /// Creates a CSV or JSON export (`POST /v1/datasets/{dataset}/export`).
+    ///
+    /// The link works for 15 minutes and 3 downloads. Exports need a paid plan, and every row
+    /// in the file counts against the month.
     ///
     /// This endpoint is **never** retried automatically to avoid creating duplicate exports.
     pub async fn export_dataset(
@@ -347,7 +367,13 @@ impl Client {
         };
 
         let text = self
-            .execute_with_retry(method, url, serialized_body.as_deref(), send_auth, allow_retry)
+            .execute_with_retry(
+                method,
+                url,
+                serialized_body.as_deref(),
+                send_auth,
+                allow_retry,
+            )
             .await?;
 
         serde_json::from_str(&text).map_err(|err| Error::Transport {
@@ -492,11 +518,16 @@ impl Client {
                 message,
             },
             402 => Error::PaymentRequired {
+                code,
                 message,
                 checkout_url,
+                resets_at: parsed
+                    .and_then(|b| b.resets_at)
+                    .map(|t| sanitize_message(&t, self.token.as_deref())),
             },
-            404 => Error::NotFound { message },
+            404 => Error::NotFound { code, message },
             429 => Error::RateLimited {
+                code,
                 message,
                 retry_after_seconds: retry_after.map(duration_to_ceil_secs),
             },

@@ -1,13 +1,12 @@
 [package]
 name = "dataforstartups"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 rust-version = "1.75"
 description = "Official Rust SDK for the DataForStartups REST API"
 license = "MIT"
 repository = "https://github.com/dataforstartups/rust-sdk"
 homepage = "https://dataforstartups.io"
-documentation = "https://docs.rs/dataforstartups"
 readme = "README.md"
 keywords = ["dataforstartups", "api", "sdk", "datasets", "startups"]
 categories = ["api-bindings", "web-programming::http-client"]

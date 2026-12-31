@@ -10,15 +10,39 @@ pub mod datasets {
     pub const X_LAUNCHES: &str = "x-launches";
     pub const STARTUP_CREDITS: &str = "startup-credits";
     pub const OSS_PERKS: &str = "oss-perks";
+    pub const AMBASSADOR_PROGRAMS: &str = "ambassador-programs";
+    pub const FOUNDER_POSTS: &str = "founder-posts";
+    pub const UGC_POSTS: &str = "ugc-posts";
+    pub const ANGEL_INVESTORS: &str = "angel-investors";
 }
 
 /// Schema family shared by a group of datasets.
+///
+/// The API can add new ones, which arrive as [`SchemaFamily::Other`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SchemaFamily {
     Directory,
     XLaunch,
     Perk,
+    Ambassador,
+    Post,
+    Ugc,
+    Angel,
+    #[serde(untagged)]
+    Other(String),
+}
+
+/// Which plans can read all of a dataset.
+///
+/// The API can add new values, which arrive as [`Access::Other`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Access {
+    /// Open to every plan, within its rows of the month.
+    Free,
+    /// The Free plan gets 25 rows.
+    Paid,
     #[serde(untagged)]
     Other(String),
 }
@@ -30,6 +54,7 @@ pub struct DatasetSummary {
     pub title: String,
     pub description: String,
     pub schema_family: SchemaFamily,
+    pub access: Access,
     pub fields: Vec<String>,
     pub updated_at: String,
 }
@@ -57,6 +82,7 @@ pub struct DatasetDescription {
     pub title: String,
     pub description: String,
     pub schema_family: SchemaFamily,
+    pub access: Access,
     pub updated_at: String,
     pub fields: Vec<FieldDescriptor>,
 }
@@ -114,10 +140,16 @@ impl QueryRequest {
 }
 
 /// Response payload from `POST /v1/datasets/{dataset}/query`.
+///
+/// A page can have fewer rows than the limit and still have a `next_cursor`. That happens when
+/// the rows of the month run out: the next call then fails with `row_limit_reached`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct QueryResponse<T = Value> {
     pub rows: Vec<T>,
     pub next_cursor: Option<String>,
+    /// `true` when the Free plan sees only 25 rows of this dataset.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub preview_limited: bool,
 }
 
 /// Typed row representation for datasets in the `directory` schema family.
@@ -159,6 +191,26 @@ pub struct DirectoryRow {
     pub domain_rating: Option<f64>,
     #[serde(default)]
     pub monthly_visits: Option<u64>,
+    #[serde(default)]
+    pub category: Option<String>,
+    #[serde(default)]
+    pub cost_text: Option<String>,
+    #[serde(default)]
+    pub previous_month_visits: Option<u64>,
+    #[serde(default)]
+    pub two_months_ago_visits: Option<u64>,
+    #[serde(default)]
+    pub traffic_month: Option<String>,
+    #[serde(default)]
+    pub traffic_trend_pct: Option<f64>,
+    #[serde(default)]
+    pub ai_traffic_pct: Option<f64>,
+    #[serde(default)]
+    pub top_country: Option<String>,
+    #[serde(default)]
+    pub global_rank: Option<u64>,
+    #[serde(default)]
+    pub metrics_for: Option<String>,
     #[serde(flatten)]
     pub extra: Map<String, Value>,
 }
@@ -217,6 +269,7 @@ impl ExportRequest {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ExportResponse {
     pub url: String,
+    /// 15 minutes after the export was made. The link also stops after 3 downloads.
     pub expires_at: String,
 }
 
@@ -233,4 +286,5 @@ pub(crate) struct ErrorBody {
     pub error: Option<String>,
     pub message: Option<String>,
     pub checkout_url: Option<String>,
+    pub resets_at: Option<String>,
 }

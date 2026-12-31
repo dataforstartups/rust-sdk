@@ -2,6 +2,23 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.2.0] - 2026-12-31
+
+Follows version 1.1.0 of the REST API.
+
+### Added
+- Constants for the datasets `ambassador-programs`, `founder-posts`, `ugc-posts` and `angel-investors`, and `SchemaFamily` variants for their families.
+- `access` on `DatasetSummary` and `DatasetDescription`, and `preview_limited` on `QueryResponse`.
+- `code` and `resets_at` on `Error::PaymentRequired`, which tell `row_limit_reached` from `payment_required`.
+- `code` on `Error::RateLimited` and `Error::NotFound`.
+- The newer fields of `DirectoryRow`: category, cost text and traffic.
+- `scripts/check-contract.sh` and a daily workflow that compare the pinned contract with the live API.
+
+### Changed
+- `query_all` and `query_all_typed` return `QueryAllError` when a page fails. It has the rows they already have, because those count against the month.
+- Export links work for 15 minutes and 3 downloads.
+- The README installs from GitHub.
+
 ## [0.1.0] - 2026-12-23
 
 ### Added
